@@ -3,6 +3,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { Production } = require('./production');
 const { authenticateEdgeRequest, createRuntimeClient } = require('./sdk');
 const { BarcodeDecoder } = require('./barcode');
 
@@ -37,7 +39,10 @@ class ScannerService {
     const devices = Array.isArray(response) ? response : response.devices;
     this.devices = (Array.isArray(devices) ? devices : []).filter((device) => device && ['hidraw', 'serial'].includes(device.type));
     this.lastDevicesAt = Date.now();
-    if (!this.devices.some((device) => device.id === this.selectedId)) this.select(this.devices[0]?.id || '');
+    if (!this.devices.some((device) => device.id === this.selectedId)) {
+      const preferred = this.production?.config.deviceId;
+      this.select(preferred ? this.devices.find(d => d.id === preferred)?.id || '' : this.devices[0]?.id || '');
+    }
     return this.devices;
   }
 
@@ -50,8 +55,11 @@ class ScannerService {
   }
 
   addScan(value) {
-    this.scans.unshift({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, value, scannedAt: new Date().toISOString() });
+    const scan = { id: crypto.randomUUID(), value, scannedAt: new Date().toISOString() };
+    this.scans.unshift(scan);
     this.scans.length = Math.min(this.scans.length, 25);
+    this.production?.scan(scan).catch(() => { scan.outcome = 'Action failed. Check machine status before scanning again.'; });
+    return scan;
   }
 
   state() {
@@ -79,7 +87,7 @@ class ScannerService {
     if (!this.running) return;
     let delay = 0;
     try {
-      if (Date.now() - this.lastViewerAt > this.viewerTimeoutMs) {
+      if (!this.production?.config.enabled && Date.now() - this.lastViewerAt > this.viewerTimeoutMs) {
         this.running = false;
         return;
       }
@@ -111,7 +119,7 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req, limit = 2048) {
+function readJson(req, limit = 65536) {
   return new Promise((resolve, reject) => {
     let body = '';
     let failed = false;
@@ -143,23 +151,44 @@ function serveAsset(route, res) {
   return true;
 }
 
-function createServer(client = runtime) {
+function createServer(client = runtime, options = {}) {
   const scanner = new ScannerService(client);
+  const production = new Production(client, options.configFile);
+  scanner.production = production;
+  if (production.config.enabled) scanner.start();
   const server = http.createServer(async (req, res) => {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (req.method === 'GET' && route === '/health') return sendJson(res, 200, { ok: true });
     const user = authenticateEdgeRequest(req.headers);
     if (!user) return sendJson(res, 401, { error: 'Open this app from Edge Console to continue' });
+    const admin = user.source === 'local-admin' || user.roles.includes('admin');
+    const operator = admin || user.roles.includes('operator');
+    const delegation = String(req.headers['x-orenda-invocation-context'] || '');
     try {
+      if (route === '/api/production/catalog' && req.method === 'GET') return sendJson(res, 200, await production.catalog(delegation));
+      if (route === '/api/production' && req.method === 'PUT') {
+        if (!admin) return sendJson(res, 403, { error: 'An administrator must configure production rules' });
+        const state = await production.save(await readJson(req), delegation);
+        if (state.enabled) scanner.start();
+        return sendJson(res, 200, state);
+      }
+      if (route === '/api/scan' && req.method === 'POST') {
+        if (!operator) return sendJson(res, 403, { error: 'Production operator access required' });
+        const { barcode } = await readJson(req);
+        if (typeof barcode !== 'string' || !barcode.trim() || barcode.length > 128) return sendJson(res, 400, { error: 'Enter a barcode' });
+        return sendJson(res, 202, scanner.addScan(barcode.trim()));
+      }
       if (req.method === 'GET' && route === '/api/state') {
         scanner.touch();
-        await scanner.refreshDevices();
-        return sendJson(res, 200, scanner.state());
+        await scanner.refreshDevices().catch(error => { scanner.error = safeError(error); });
+        return sendJson(res, 200, { ...scanner.state(), production: production.state(), canConfigure: admin, canOperate: operator });
       }
       if (req.method === 'POST' && route === '/api/device') {
+        if (!admin) return sendJson(res, 403, { error: 'An administrator must select the reader' });
         const { id } = await readJson(req);
         await scanner.refreshDevices(true);
         scanner.select(id);
+        production.config.deviceId = id; production.persist();
         scanner.touch();
         return sendJson(res, 200, scanner.state());
       }

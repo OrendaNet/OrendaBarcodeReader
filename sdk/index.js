@@ -28,17 +28,48 @@ function requireEdgeUser(req, res, next) {
   return res.end(JSON.stringify({ error: 'Open this app from Edge Console to continue' }));
 }
 
+function verifyServiceInvocation(req, { secret = process.env.ORENDA_APP_SERVICE_SECRET, appId = process.env.ORENDA_APP_ID, rawBody = req.rawBody, now = Date.now() } = {}) {
+  const supplied = header(req.headers, 'x-orenda-service-token');
+  const encoded = header(req.headers, 'x-orenda-service-context');
+  const signature = header(req.headers, 'x-orenda-service-signature');
+  const providedBytes = Buffer.from(supplied); const expectedBytes = Buffer.from(String(secret || ''));
+  if (!secret || !appId || providedBytes.length !== expectedBytes.length || !crypto.timingSafeEqual(providedBytes, expectedBytes) || encoded.length > 32768 || !/^[a-f0-9]{64}$/.test(signature)) return null;
+  const method = String(req.method || 'GET').toUpperCase();
+  if (!['GET', 'HEAD', 'DELETE'].includes(method) && !Buffer.isBuffer(rawBody) && typeof rawBody !== 'string') return null;
+  const hash = crypto.createHash('sha256').update(rawBody || '').digest('hex');
+  const expected = crypto.createHmac('sha256', secret).update([method, req.originalUrl || req.url, encoded, hash].join('\n')).digest('hex');
+  if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
+  try {
+    const context = JSON.parse(Buffer.from(encoded, 'base64url').toString());
+    if (context.targetAppId !== appId || typeof context.actorId !== 'string' || !context.actorId || typeof context.sourceAppId !== 'string' || typeof context.operation !== 'string' || !/^0x[a-f0-9]{40}$/i.test(context.orgAddress || '') || !Array.isArray(context.machineIds) || context.machineIds.some((v) => typeof v !== 'string') || !Number.isFinite(context.expiresAt) || context.expiresAt <= now || context.expiresAt > now + 60000) return null;
+    return context;
+  } catch (_) { return null; }
+}
+
+function invocationDelegation(headers) { return header(headers, 'x-orenda-invocation-context'); }
+
 function usbDeviceRoute(id) {
   if (typeof id !== 'string' || !/^usb-[a-f0-9]{32}$/.test(id)) throw new Error('Choose a USB device id returned by usb.devices()');
   return `/usb/devices/${id}`;
 }
 
+function hotspotSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Provide hotspot settings including ssid, password, internetAccess or autoStart');
+  const keys = Object.keys(settings);
+  if (!keys.length || keys.some((key) => !['ssid', 'password', 'internetAccess', 'autoStart'].includes(key))) throw new Error('Hotspot settings accept only ssid, password, internetAccess and autoStart');
+  if (settings.ssid !== undefined && (typeof settings.ssid !== 'string' || settings.ssid.trim().length < 1 || settings.ssid.trim().length > 32)) throw new Error('WiFi name must be 1 to 32 characters');
+  if (settings.password !== undefined && settings.password !== '' && !/^[\x20-\x7e]{8,63}$/.test(String(settings.password))) throw new Error('WiFi password must be 8 to 63 printable ASCII characters');
+  if (settings.internetAccess !== undefined && typeof settings.internetAccess !== 'boolean') throw new Error('internetAccess must be true or false');
+  if (settings.autoStart !== undefined && typeof settings.autoStart !== 'boolean') throw new Error('Hotspot autoStart must be true or false');
+  return { ...settings };
+}
+
 function createRuntimeClient({ baseUrl = process.env.ORENDA_EDGE_API_URL, token = process.env.ORENDA_APP_TOKEN, fetchImpl = fetch } = {}) {
-  const request = async (route, body, method = body ? 'POST' : 'GET', streamOptions) => {
+  const request = async (route, body, method = body ? 'POST' : 'GET', streamOptions, timeoutMs = 10000) => {
     if (!baseUrl || !token) throw new Error('OrendaBox runtime credentials are unavailable; install through Edge Console');
     const controller = new AbortController();
     const signal = streamOptions?.signal ? AbortSignal.any([controller.signal, streamOptions.signal]) : controller.signal;
-    const timeout = setTimeout(() => controller.abort(new Error('OrendaBox API did not respond')), 10000);
+    const timeout = setTimeout(() => controller.abort(new Error('OrendaBox API did not respond')), timeoutMs);
     timeout.unref?.();
     let response;
     try { response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}${route}`, {
@@ -66,7 +97,43 @@ function createRuntimeClient({ baseUrl = process.env.ORENDA_EDGE_API_URL, token 
   };
   return {
     context: () => request('/context'),
+    maintenance: {
+      history: (params, delegation, context = {}) => request('/apps/orenda-mes/invoke', { ...context, operation: 'maintenance.history.read', params, delegation }, 'POST', undefined, 35000),
+      importHistory: (batch, delegation, context = {}) => request('/apps/orenda-mes/invoke', { ...context, operation: 'maintenance.history.import', params: batch, delegation }, 'POST', undefined, 35000)
+    },
     config: () => request('/config'),
+    invokeApp: (targetAppId, operation, params, delegation, context = {}) => {
+      if (!/^[a-z0-9][a-z0-9-]{1,119}$/.test(targetAppId || '')) throw new Error('Invalid target app id');
+      return request(`/apps/${targetAppId}/invoke`, { operation, params, delegation, ...context }, 'POST', undefined, 35000);
+    },
+    jobs: {
+      grant: (input) => request('/jobs/grants', input),
+      renewSchedule: (grantId, context) => request(`/jobs/grants/${encodeURIComponent(grantId)}/renew`, context),
+      revoke: (grantId) => request(`/jobs/grants/${encodeURIComponent(grantId)}`, undefined, 'DELETE')
+    },
+    inference: {
+      invoke: (input) => request('/inference', input, 'POST', undefined, 125000),
+      heartbeat: (input) => request('/inference/heartbeat', input),
+      status: (requestId, context) => request(`/inference/requests/${encodeURIComponent(requestId)}/status`, context),
+      cancel: (requestId, context) => request(`/inference/requests/${encodeURIComponent(requestId)}/cancel`, context),
+      settings: (context) => request('/inference/settings', context),
+      configure: (settings, context) => request('/inference/settings', { ...context, settings }, 'PUT')
+    },
+    workers: { run: (input) => request('/workers/run', input, 'POST', undefined, Math.min(input.timeoutMs || 300000, 300000) + 5000) },
+    artifacts: {
+      put: (input) => request('/artifacts', input),
+      read: (artifactId, context) => request('/artifacts/read', { ...context, artifactId }),
+      delete: (artifactId, context) => request(`/artifacts/${encodeURIComponent(artifactId)}`, context, 'DELETE')
+    },
+    data: {
+      plcTags: (context) => request('/plc/tags', context),
+      plcRead: (tags, context) => request('/plc/read', { ...context, tags }),
+      plcWrite: (writes, context) => request('/plc/write', { ...context, writes }),
+      metricsCatalog: (context) => request('/prometheus/catalog', context),
+      validatePromql: (query, context) => request('/prometheus/validate', { ...context, query }),
+      query: (query, context) => request('/prometheus/query', { ...context, query }),
+      queryRange: (query, options, context) => request('/prometheus/query-range', { ...context, ...options, query })
+    },
     listPlcTags: () => request('/plc/tags'),
     readPlcTags: (tags) => request('/plc/read', { tags }),
     usb: {
@@ -94,6 +161,13 @@ function createRuntimeClient({ baseUrl = process.env.ORENDA_EDGE_API_URL, token 
       queryRange: (query, { start, end, step }) => request('/prometheus/query-range', { query, start, end, step }),
       metricNames: (prefix = '') => request(`/prometheus/metrics?prefix=${encodeURIComponent(prefix)}`)
     },
+    hotspot: {
+      status: () => request('/hotspot'),
+      configure: (settings) => request('/hotspot', hotspotSettings(settings), 'PUT'),
+      start: () => request('/hotspot/start', {}),
+      stop: () => request('/hotspot/stop', {}),
+      disconnectUplink: () => request('/hotspot/uplink/disconnect', {})
+    },
     mongo: {
       collections: () => request('/mongodb/collections'),
       collection: (name) => {
@@ -111,4 +185,4 @@ function createRuntimeClient({ baseUrl = process.env.ORENDA_EDGE_API_URL, token 
   };
 }
 
-module.exports = { authenticateEdgeRequest, requireEdgeUser, createRuntimeClient };
+module.exports = { authenticateEdgeRequest, requireEdgeUser, verifyServiceInvocation, invocationDelegation, createRuntimeClient };

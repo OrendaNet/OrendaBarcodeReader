@@ -1,17 +1,22 @@
 {
   "id": "orenda-barcode-reader",
   "name": "Orenda Barcode Reader",
-  "description": "Read an approved USB HID or serial barcode scanner and show each scan immediately.",
+  "description": "Start and stop MES production with configurable barcode rules, approved scanners and per-machine results.",
   "category": "utilities",
   "runtime": "compose",
   "metadata": {
     "orenda": {
-      "sdkVersion": "1",
+      "sdkVersion": "2",
       "containerPort": 3101,
       "healthPath": "/health",
       "ui": { "enabled": true },
-      "capabilities": ["usb:read"],
-      "minPlatformVersion": "0.2.45"
+      "capabilities": ["usb:read", "app:invoke", "jobs:run"],
+      "minPlatformVersion": "0.2.67",
+      "scopes": {
+        "data": { "machineIds": [], "maxWindowSeconds": 3600, "maxRows": 1000, "maxBytes": 1048576 },
+        "apps": { "targets": [{ "appId": "orenda-mes", "operations": ["production.catalog", "production.start", "production.stop"] }] },
+        "jobs": { "maxSeconds": 86400, "maxConcurrent": 1, "allowSchedules": true }
+      }
     }
   },
   "versions": []

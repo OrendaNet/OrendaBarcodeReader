@@ -10,8 +10,8 @@ manifest.versions = [{
   image: `ghcr.io/orendanet/orenda-barcode-reader@${digest}`,
   digest,
   architectures: ['arm64'],
-  minPlatformVersion: '0.2.45',
-  releaseNotes: 'Initial release. Reads approved USB HID keyboard and serial barcode scanners, shows the latest scan and a 25-item in-memory history, and stops reading when the app is closed. Requires the usb:read permission and a compatible approved scanner.'
+  minPlatformVersion: '0.2.67',
+  releaseNotes: 'Configure barcode rules to start or stop production on selected machines. Background operation, per-machine results and Orenda design. Requires MES 0.1.57+, Edge Manager 0.2.81+, explicit machine and app-operation grants, and approval for background operation. USB readers require a selected USB grant.'
 }];
 const errors = validateManifest(manifest, { release: true });
 if (errors.length) throw new Error(errors.join('\n'));

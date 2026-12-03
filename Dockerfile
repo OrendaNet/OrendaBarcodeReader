@@ -3,7 +3,7 @@ WORKDIR /app
 LABEL org.opencontainers.image.source="https://github.com/OrendaNet/OrendaBarcodeReader" \
       org.opencontainers.image.description="USB barcode reader for OrendaBox" \
       org.opencontainers.image.licenses="MIT"
-COPY --chown=node:node package.json server.js barcode.js ./
+COPY --chown=node:node package.json server.js barcode.js production.js ./
 COPY --chown=node:node public ./public
 COPY --chown=node:node sdk ./sdk
 RUN mkdir -p /data && chown node:node /data
