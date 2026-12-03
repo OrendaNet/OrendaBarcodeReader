@@ -11,7 +11,7 @@ manifest.versions = [{
   digest,
   architectures: ['arm64'],
   minPlatformVersion: '0.2.67',
-  releaseNotes: 'Configure barcode rules to start or stop production on selected machines. Background operation, per-machine results and Orenda design. Requires MES 0.1.57+, Edge Manager 0.2.81+, explicit machine and app-operation grants, and approval for background operation. USB readers require a selected USB grant.'
+  releaseNotes: 'Configure barcode rules to start or stop production on selected machines. Background operation, per-machine results and Orenda design. Requires MES 0.1.58+, Edge Manager 0.2.82+, explicit machine and app-operation grants, and approval for background operation. USB readers require a selected USB grant.'
 }];
 const errors = validateManifest(manifest, { release: true });
 if (errors.length) throw new Error(errors.join('\n'));

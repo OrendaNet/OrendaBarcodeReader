@@ -29,6 +29,19 @@ class Production {
   persist() { fs.mkdirSync(path.dirname(this.filename), { recursive: true }); fs.writeFileSync(this.filename + '.tmp', JSON.stringify(this.config), { mode: 0o600 }); fs.renameSync(this.filename + '.tmp', this.filename); }
   state() { const { grant, ...config } = this.config; return { ...config, busy: this.busy, error: this.error }; }
   async catalog(delegation, machineIds) { return this.client.invokeApp('orenda-mes', 'production.catalog', {}, delegation, { machineIds }); }
+  async resolveOutcome(scan, machineId, originalError) {
+    // Poll only the saved receipt. Never resubmit an ambiguous production write.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      let receipt;
+      try { receipt = await this.client.invokeApp('orenda-mes', 'production.status', { machineId, eventId: scan.id }, this.config.grant.delegation, { machineIds: [machineId] }); }
+      catch { break; }
+      if (receipt.state === 'completed') return receipt.result;
+      if (receipt.state !== 'pending') break;
+      scan.outcome = 'Confirming MES result';
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    return { status: 'error', message: originalError.message + ' Check MES before scanning again.' };
+  }
   async save(input, delegation) {
     if (this.busy || this.saving) throw Object.assign(new Error('A scan or settings change is in progress. Try again.'), { status: 409 });
     if (input.revision !== this.config.revision) throw Object.assign(new Error('Settings changed. Reload before saving.'), { status: 409 });
@@ -62,7 +75,7 @@ class Production {
         try {
           const result = await this.client.invokeApp('orenda-mes', 'production.' + rule.action, { machineId, productId: rule.productId, workerCode: rule.workerCode, eventId: scan.id }, this.config.grant.delegation, { machineIds: [machineId] });
           scan.results.push({ machineId, ...result });
-        } catch (error) { scan.results.push({ machineId, status: 'error', message: error.message }); }
+        } catch (error) { scan.results.push({ machineId, ...await this.resolveOutcome(scan, machineId, error) }); }
       }
       const failed = scan.results.filter(r => ['error', 'conflict'].includes(r.status)).length;
       scan.outcome = failed ? `${failed} of ${scan.results.length} machines need attention` : scan.results.every(r => r.status === 'unchanged') ? 'Already in the requested state' : rule.action === 'start' ? 'Production started' : 'Production stopped';

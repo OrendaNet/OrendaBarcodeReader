@@ -14,7 +14,7 @@
       "minPlatformVersion": "0.2.67",
       "scopes": {
         "data": { "machineIds": [], "maxWindowSeconds": 3600, "maxRows": 1000, "maxBytes": 1048576 },
-        "apps": { "targets": [{ "appId": "orenda-mes", "operations": ["production.catalog", "production.start", "production.stop"] }] },
+        "apps": { "targets": [{ "appId": "orenda-mes", "operations": ["production.catalog", "production.start", "production.stop", "production.status"] }] },
         "jobs": { "maxSeconds": 86400, "maxConcurrent": 1, "allowSchedules": true }
       }
     }

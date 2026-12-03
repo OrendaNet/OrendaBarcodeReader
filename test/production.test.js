@@ -60,3 +60,16 @@ test('pause works offline, stale saves fail, and corrupt settings default to dis
   await f.production.save({ revision: 1, enabled: false, rules: f.production.config.rules }, 'ui'); assert.equal(f.production.config.enabled, false); assert.equal(f.revoked.length, 1);
   fs.writeFileSync(f.filename, '{}'); const restored = new Production(f.client, f.filename); assert.equal(restored.config.enabled, false); assert.match(restored.error, /could not be read/);
 });
+test('a lost response is confirmed from the receipt without repeating a production write', async t => {
+  const f = fixture(t); await f.production.save({ revision: 0, enabled: true, rules }, 'ui');
+  let writes = 0, reads = 0;
+  f.client.invokeApp = async (_target, operation) => {
+    if (operation === 'production.status') { reads++; return { state: 'completed', result: { status: 'stopped', message: 'Production stopped' } }; }
+    writes++; throw Error('Response timed out');
+  };
+  const scan = { id: crypto.randomUUID(), value: rules[1].barcode }; await f.production.scan(scan);
+  assert.equal(writes, 2); assert.equal(reads, 2); assert.equal(scan.outcome, 'Production stopped');
+  f.client.invokeApp = async (_target, operation) => { if (operation === 'production.status') return { state: 'unknown' }; writes++; throw Error('Response timed out'); };
+  const unknown = { id: crypto.randomUUID(), value: rules[0].barcode }; await f.production.scan(unknown);
+  assert.equal(writes, 4); assert.equal(unknown.results[0].status, 'error'); assert.match(unknown.results[0].message, /Check MES/);
+});

@@ -4,7 +4,7 @@ Orenda Barcode Reader reads approved USB or keyboard scanners and controls MES p
 
 ## Install
 
-Install from Orenda App Market. Production integration requires MES 0.1.57+, Edge Manager 0.2.81+ and SDK 2 support (Platform 0.2.67+). During installation, approve the selected machines, the `production.catalog`, `production.start` and `production.stop` operations on MES, and background operation. For USB scanning, approve the specific reader under `usb:read`.
+Install from Orenda App Market. Production integration requires MES 0.1.58+, Edge Manager 0.2.82+ and SDK 2 support (Platform 0.2.67+). During installation, approve the selected machines, the `production.catalog`, `production.start` `production.stop` and `production.status` operations on MES, and background operation. For USB scanning, approve the specific reader under `usb:read`.
 
 Open the app from Edge Console. In **Production rules**, add a barcode, choose Start or Stop, and select one or more machines. Start rules also select a product and an active worker. Leading zeros are preserved. Save and enable production control. The selected machines are a fixed list; adding a new MES machine does not silently add it to an existing rule.
 
